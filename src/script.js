@@ -1,3 +1,5 @@
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/600.css";
 import "./styles/style.scss";
 
 import Experience from "./Experience/Experience.js";

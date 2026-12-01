@@ -25,8 +25,14 @@ html {
 }
 
 body {
+  background: linear-gradient(
+    to bottom,
+    var(--sky-8),
+    var(--sky-7) 55%,
+    var(--sky-6)
+  );
   color: #000;
-  font-family: Monospace;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
   font-weight: 400;
   font-style: normal;
   font-size: 13px;

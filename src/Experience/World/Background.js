@@ -1,367 +1,162 @@
-import * as THREE from "three/webgpu";
+import gsap from "gsap";
+import { Vector2 } from "three/webgpu";
 import {
+  Fn,
+  dot,
+  float,
+  mix,
+  pow,
+  sRGBTransferEOTF,
+  screenUV,
+  smoothstep,
+  time,
   uniform,
-  vec2,
   vec3,
   vec4,
-  uv,
-  viewportUV,
-  sin,
-  fract,
-  dot,
-  mix,
-  distance,
-  smoothstep,
-  screenCoordinate,
   viewportSize,
-  clamp,
-  floor,
-  min,
-  array,
-  Fn,
-  positionLocal,
-  time,
-  cos,
 } from "three/tsl";
-import gsap from "gsap";
+
 import Experience from "../Experience";
+import getCssColors from "../Utils/CssColors";
+import { filmGrain, hasImpreciseSin } from "../Utils/FilmGrain";
+import { simplexNoise3d } from "../Utils/SimplexNoise";
+
+const CURSOR_HOLE_RADIUS = 0.015;
 
 export default class Background {
   constructor() {
     this.experience = new Experience();
     this.debug = this.experience.debug;
     this.scene = this.experience.scene;
-    this.time = this.experience.time;
-    this.sizes = this.experience.sizes;
+    this.canvas = this.experience.canvas;
     this.inputEvents = this.experience.inputEvents;
+    this.sizes = this.experience.sizes;
+    this.time = this.experience.time;
+
+    this.prefersReducedMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+
+    // no mouse to follow on phones and tablets, so no hole in the blobs there
+    this.isTouch = window.matchMedia(
+      "(hover: none), (pointer: coarse)",
+    ).matches;
+
+    // Windows and phone/tablet GPUs make a moiré pattern with the sin grain
+    const useSinGrain = !hasImpreciseSin();
 
     // Options
     this.options = {
-      opacity: 1.0,
+      grainStrength: 0.1,
+      uGrainStrength: uniform(0.1),
+      useSinGrain: useSinGrain,
+      uUseSinGrain: uniform(useSinGrain ? 1 : 0),
+      uPointer: uniform(new Vector2(0.5, 0.5)),
+      uMouseInteraction: uniform(this.isTouch ? 0 : 1),
     };
 
-    this.uProgress = uniform(0);
-    this.uOpacity = uniform(this.options.opacity);
-    this.uMouse = uniform(vec2(0.5, 0.5));
-
-    // Mouse position (normalized 0-1)
-    this.mouse = { x: 0.5, y: 0.5 };
+    // where the mouse really is, the hole slowly catches up with it
+    this.pointerTarget = new Vector2(0.5, 0.5);
 
     // Setup
-    this.initEvents();
-    // this.setBackground();
-    this.setAnimation();
-    this.setGeometry();
-    this.setMaterial();
-    this.setMesh();
+    this.setBackground();
+    this.setPointer();
+    this.fadeIn();
 
     // Debug
     this.setDebug();
   }
 
-  initEvents() {
-    this.inputEvents.on("mousemove", this.onMouseMove.bind(this));
-  }
-
-  onMouseMove() {
-    this.mouse.x = this.inputEvents.mouse.x / this.sizes.width;
-    this.mouse.y = this.inputEvents.mouse.y / this.sizes.height;
-    this.uMouse.value.x = this.mouse.x;
-    this.uMouse.value.y = this.mouse.y;
-  }
-
   setBackground() {
-    // Hash function for pseudo-random noise
-    const hash32 = Fn(([p]) => {
-      // Convert 2D input to 3D by duplicating components
-      const p3 = fract(vec3(p.x, p.y, p.x).mul(vec3(0.1031, 0.103, 0.0973)));
+    const [skyTop, skyMiddle, skyBottom, blobOneColor, blobTwoColor] =
+      getCssColors([
+        "--sky-8",
+        "--sky-7",
+        "--sky-6",
+        "--blob-night-1",
+        "--blob-night-2",
+      ]).map((cssColor) => vec3(cssColor.r, cssColor.g, cssColor.b));
 
-      // Mix components together
-      const dotResult = dot(p3, vec3(p3.y, p3.x, p3.z).add(33.33));
-      const p3Mixed = p3.add(dotResult);
-
-      // Final hash - create pseudo-random output
-      return fract(
-        vec3(p3Mixed.x, p3Mixed.x, p3Mixed.y)
-          .mul(p3Mixed.x)
-          .add(
-            vec3(p3Mixed.y, p3Mixed.z, p3Mixed.z)
-              .mul(p3Mixed.z)
-              .mul(p3Mixed.y)
-              .mul(p3Mixed.x),
-          ),
-      );
-    });
-
-    // Create background shader using Fn
-    const backgroundShader = Fn(([uv]) => {
-      // Remap UVs to NDC Space (-1 to 1)
-      let st = uv.mul(2).sub(1);
-      st.x = st.x.mul(viewportSize.x.div(viewportSize.y));
-
-      // For distance calculations, we need 0-1 range with aspect correction
+    const backgroundShader = Fn(() => {
+      // stretch x so the blobs stay round on wide screens
       const aspect = viewportSize.x.div(viewportSize.y);
-      const adjustedUv = uv.toVar();
-      adjustedUv.x.assign(adjustedUv.x.mul(aspect));
+      const roundUv = screenUV.toVar();
+      roundUv.x.assign(roundUv.x.mul(aspect));
 
-      const fragCoord = screenCoordinate.xy;
-
-      // Background color palette (9 colors)
-      const bgColors = array([
-        vec3(0.992, 0.933, 0.875), // #FDEEDF
-        vec3(0.922, 0.769, 0.753), // #EBC4C0
-        vec3(0.918, 0.835, 0.761), // #EAD5C2
-        vec3(0.773, 0.784, 0.773), // #C5C8C5
-        vec3(0.576, 0.714, 0.788), // #93B6C9
-        vec3(0.675, 0.749, 0.776), // #ACBFC6
-        vec3(0.329, 0.459, 0.596), // #547598
-        vec3(0.039, 0.149, 0.298), // #0A264C
-        vec3(0.133, 0.137, 0.157), // #222328
-      ]);
-
-      // Circle 1 color palette (9 colors)
-      const circle1Colors = array([
-        vec3(0.91, 0.722, 0.533), // #E8B888
-        vec3(0.894, 0.812, 0.82), // #E4CFD1
-        vec3(0.937, 0.89, 0.827), // #EFE3D3
-        vec3(0.843, 0.667, 0.518), // #D7AA84
-        vec3(0.369, 0.522, 0.635), // #5E85A2
-        vec3(0.961, 0.71, 0.584), // #F5B595
-        vec3(0.831, 0.682, 0.616), // #D4AE9D
-        vec3(0.616, 0.541, 0.584), // #9D8A95
-        vec3(0.204, 0.286, 0.439), // #334970
-      ]);
-
-      // Circle 2 color palette (9 colors)
-      const circle2Colors = array([
-        vec3(0.714, 0.706, 0.761), // #B6B4C2
-        vec3(0.996, 0.831, 0.773), // #FED4C5
-        vec3(0.812, 0.769, 0.761), // #CFC4C2
-        vec3(0.247, 0.294, 0.286), // #3F4B49
-        vec3(0.992, 0.702, 0.408), // #FDB368
-        vec3(0.905, 0.643, 0.671), // #E7A4AB
-        vec3(0.82, 0.478, 0.424), // #D17A6C
-        vec3(0.545, 0.392, 0.467), // #8B6477
-        vec3(0.784, 0.792, 0.843), // #C8CAD7
-      ]);
-
-      // Determine stage and interpolation
-      const fullProgress = clamp(this.uProgress.mul(8.0), 0.0, 8.0);
-      const index = floor(fullProgress);
-      const t = fract(fullProgress);
-
-      // Interpolate background color
-      const bg = mix(
-        bgColors.element(index),
-        bgColors.element(min(index.add(1), 8)),
-        t,
+      const distanceFromTop = screenUV.y;
+      const upperSky = mix(
+        skyTop,
+        skyMiddle,
+        distanceFromTop.div(0.55).saturate(),
+      );
+      const skyColor = mix(
+        upperSky,
+        skyBottom,
+        distanceFromTop.sub(0.55).div(0.45).saturate(),
       );
 
-      // Circle 1 follows mouse
-      const circle1center = vec2(this.uMouse.x.mul(aspect), this.uMouse.y);
-      const dist1 = distance(adjustedUv, circle1center);
-      const circle1 = smoothstep(0.75, 0.0, dist1);
+      // the noise scrolls through time, frozen when motion is reduced
+      const elapsed = this.prefersReducedMotion ? float(0) : time;
+      const noise = simplexNoise3d(vec3(roundUv.mul(0.8), elapsed.mul(0.3)));
 
-      // Circle 2 follows mouse inverted
-      const circle2center = vec2(
-        this.uMouse.x.oneMinus().mul(aspect),
-        this.uMouse.y.oneMinus(),
+      // distance to the mouse, with y squashed so the hole stays round
+      const toPointer = screenUV.sub(this.options.uPointer).toVar();
+      toPointer.y.assign(toPointer.y.div(aspect));
+
+      // 0 right under the mouse, 1 further away
+      const cursorHole = smoothstep(
+        0.0,
+        CURSOR_HOLE_RADIUS,
+        pow(dot(toPointer, toPointer), 0.6).mul(0.1),
       );
-      const dist2 = distance(adjustedUv, circle2center);
-      const circle2 = smoothstep(0.75, 0.0, dist2);
+      const blobHole = mix(1.0, cursorHole, this.options.uMouseInteraction);
 
-      // Circle colors
-      const circle1color = mix(
-        circle1Colors.element(index),
-        circle1Colors.element(min(index.add(1), 8)),
-        t,
+      // negative noise is cut off, so only the peaks show up as blobs
+      const blobAmount = noise.mul(0.8).mul(blobHole).saturate();
+
+      const blobColor = mix(
+        blobTwoColor,
+        blobOneColor,
+        smoothstep(0.1, 1.0, noise.oneMinus()),
       );
-      // const circle1color = vec3(1.0, 0.0, 0.0);
-      const circle2color = mix(
-        circle2Colors.element(index),
-        circle2Colors.element(min(index.add(1), 8)),
-        t,
+      const skyWithBlobs = mix(skyColor, blobColor, blobAmount);
+
+      const grainOffset = filmGrain(this.options.uUseSinGrain)
+        .sub(0.5)
+        .mul(this.options.uGrainStrength);
+
+      // the colours were mixed like CSS does
+      const finalColor = sRGBTransferEOTF(
+        skyWithBlobs.add(grainOffset).saturate(),
       );
-
-      // Blend circles
-      const mix1 = mix(bg, circle1color, smoothstep(0.0, 1.0, circle1));
-      const mix2 = mix(mix1, circle2color, smoothstep(0.0, 1.0, circle2));
-
-      // Subtle Film grain (animated over time)
-      const grain = fract(
-        sin(dot(fragCoord.add(time.mul(0.0002)), vec2(12.9898, 78.233))).mul(
-          43758.5453,
-        ),
-      );
-
-      const grainAdjusted = grain.sub(0.5).mul(0.1);
-      const finalColor = mix2.add(grainAdjusted);
 
       return vec4(finalColor, 1.0);
     });
 
-    this.scene.backgroundNode = backgroundShader(viewportUV);
+    this.scene.backgroundNode = backgroundShader();
   }
 
-  setMouseListener() {
-    window.addEventListener("mousemove", (event) => {
-      // Normalize mouse position to 0-1 range
-      this.mouse.x = event.clientX / window.innerWidth;
-      this.mouse.y = event.clientY / window.innerHeight;
+  setPointer() {
+    if (this.isTouch) return;
 
-      this.uMouse.value.x = this.mouse.x;
-      this.uMouse.value.y = this.mouse.y;
+    // same space as screenUV: 0 at the top left, 1 at the bottom right
+    this.inputEvents.on("mousemove", () => {
+      this.pointerTarget.set(
+        this.inputEvents.mouse.x / this.sizes.width,
+        this.inputEvents.mouse.y / this.sizes.height,
+      );
     });
   }
 
-  setGeometry() {
-    this.geometry = new THREE.PlaneGeometry(2, 2, 1, 1);
-  }
+  // the background is opaque, so the whole canvas fades in over the CSS gradient
+  fadeIn() {
+    if (this.prefersReducedMotion) return;
 
-  setMaterial() {
-    this.material = new THREE.NodeMaterial();
-    this.material.transparent = true;
-    this.material.depthTest = false;
-    this.material.depthWrite = false;
-
-    this.material.vertexNode = vec4(positionLocal.xy, vec2(1.0, 1.0));
-
-    // Fragment shader
-    const fragmentShader = Fn(() => {
-      // uv
-      const st = uv();
-
-      const fragCoord = screenCoordinate.xy;
-
-      // Correct UV for aspect ratio using built-in viewportSize
-      const aspect = viewportSize.x.div(viewportSize.y);
-      const adjustedUv = st.toVar();
-      adjustedUv.x.assign(adjustedUv.x.mul(aspect));
-
-      // Background color palette (9 colors)
-      const bgColors = array([
-        vec3(0.992, 0.933, 0.875), // #FDEEDF
-        vec3(0.922, 0.769, 0.753), // #EBC4C0
-        vec3(0.918, 0.835, 0.761), // #EAD5C2
-        vec3(0.773, 0.784, 0.773), // #C5C8C5
-        vec3(0.576, 0.714, 0.788), // #93B6C9
-        vec3(0.675, 0.749, 0.776), // #ACBFC6
-        vec3(0.329, 0.459, 0.596), // #547598
-        vec3(0.039, 0.149, 0.298), // #0A264C
-        vec3(0.133, 0.137, 0.157), // #222328
-      ]);
-
-      // Circle 1 color palette (9 colors)
-      const circle1Colors = array([
-        vec3(0.91, 0.722, 0.533), // #E8B888
-        vec3(0.894, 0.812, 0.82), // #E4CFD1
-        vec3(0.937, 0.89, 0.827), // #EFE3D3
-        vec3(0.843, 0.667, 0.518), // #D7AA84
-        vec3(0.369, 0.522, 0.635), // #5E85A2
-        vec3(0.961, 0.71, 0.584), // #F5B595
-        vec3(0.831, 0.682, 0.616), // #D4AE9D
-        vec3(0.616, 0.541, 0.584), // #9D8A95
-        vec3(0.204, 0.286, 0.439), // #334970
-      ]);
-
-      // Circle 2 color palette (9 colors)
-      const circle2Colors = array([
-        vec3(0.714, 0.706, 0.761), // #B6B4C2
-        vec3(0.996, 0.831, 0.773), // #FED4C5
-        vec3(0.812, 0.769, 0.761), // #CFC4C2
-        vec3(0.247, 0.294, 0.286), // #3F4B49
-        vec3(0.992, 0.702, 0.408), // #FDB368
-        vec3(0.905, 0.643, 0.671), // #E7A4AB
-        vec3(0.82, 0.478, 0.424), // #D17A6C
-        vec3(0.545, 0.392, 0.467), // #8B6477
-        vec3(0.784, 0.792, 0.843), // #C8CAD7
-      ]);
-
-      // Determine stage and interpolation
-      const fullProgress = clamp(this.uProgress.mul(8.0), 0.0, 8.0);
-      const index = floor(fullProgress);
-      const t = fract(fullProgress);
-
-      // Interpolate background color
-      const bg = mix(
-        bgColors.element(index),
-        bgColors.element(min(index.add(1), 8)),
-        t,
-      );
-
-      // Circle 1 follows mouse
-      // const circle1center = vec2(this.uMouse.x.mul(aspect), this.uMouse.y);
-
-      const circle1center = vec2(
-        sin(time.mul(0.4)).mul(0.3).add(0.5),
-        cos(time.mul(0.3)).mul(0.45).add(0.5),
-      );
-
-      const dist1 = distance(adjustedUv, circle1center);
-      const circle1 = smoothstep(0.75, 0.0, dist1);
-
-      // Circle 2 follows mouse inverted
-      // const circle2center = vec2(
-      //   this.uMouse.x.oneMinus().mul(aspect),
-      //   this.uMouse.y.oneMinus()
-      // );
-
-      const circle2center = vec2(
-        cos(time.mul(0.6)).mul(0.2).add(aspect.mul(0.5)),
-        sin(time.mul(0.5)).mul(0.35).add(0.5),
-      );
-
-      const dist2 = distance(adjustedUv, circle2center);
-      const circle2 = smoothstep(0.75, 0.0, dist2);
-
-      // Circle colors
-      const circle1color = mix(
-        circle1Colors.element(index),
-        circle1Colors.element(min(index.add(1), 8)),
-        t,
-      );
-
-      const circle2color = mix(
-        circle2Colors.element(index),
-        circle2Colors.element(min(index.add(1), 8)),
-        t,
-      );
-
-      // Blend circles
-      const mix1 = mix(bg, circle1color, smoothstep(0.0, 1.0, circle1));
-      const mix2 = mix(mix1, circle2color, smoothstep(0.0, 1.0, circle2));
-
-      // Subtle Film grain (animated over time)
-      const grain = fract(
-        sin(dot(fragCoord.add(time.mul(0.0002)), vec2(12.9898, 78.233))).mul(
-          43758.5453,
-        ),
-      );
-
-      const grainAdjusted = grain.sub(0.5).mul(0.1);
-      const finalColor = mix2.add(grainAdjusted);
-
-      return vec4(finalColor, this.uOpacity);
-    });
-
-    this.material.fragmentNode = fragmentShader();
-  }
-
-  setMesh() {
-    this.mesh = new THREE.Mesh(this.geometry, this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -9999;
-    this.scene.add(this.mesh);
-  }
-
-  setAnimation() {
-    gsap.to(this.uProgress, {
-      value: 1,
-      duration: 5,
-      ease: "none",
-      repeat: -1,
-      yoyo: true,
-    });
+    gsap.fromTo(
+      this.canvas,
+      { opacity: 0 },
+      { opacity: 1, duration: 1.2, ease: "power2.out" },
+    );
   }
 
   setDebug() {
@@ -371,16 +166,31 @@ export default class Background {
       });
 
       this.debugFolder
-        .addBinding(this.options, "opacity", {
+        .addBinding(this.options, "grainStrength", {
           min: 0,
-          max: 1,
-          step: 0.01,
+          max: 0.5,
+          step: 0.005,
         })
-        .on("change", (ev) => {
-          this.uOpacity.value = ev.value;
+        .on("change", () => {
+          this.options.uGrainStrength.value = this.options.grainStrength;
+        });
+
+      this.debugFolder
+        .addBinding(this.options, "useSinGrain")
+        .on("change", () => {
+          this.options.uUseSinGrain.value = this.options.useSinGrain ? 1 : 0;
         });
     }
   }
 
-  update() {}
+  update() {
+    const frameCount = this.experience.time.delta / (1000 / 60);
+    const pointerEasing = 1 - Math.pow(0.9, frameCount);
+    this.options.uPointer.value.lerp(this.pointerTarget, pointerEasing);
+  }
+
+  destroy() {
+    gsap.killTweensOf(this.canvas);
+    this.scene.backgroundNode = null;
+  }
 }

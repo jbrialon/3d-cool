@@ -12,17 +12,16 @@ export default class World {
 
     // this.loader = new Loader();
 
+    this.background = new Background();
+
     // Wait for resources to be loaded
     this.resources.on("ready", () => {
       // Setup
       // this.ground = new Ground();
-
-      this.background = new Background();
       // this.plane = new Plane();
       // this.tile = new Tile();
       // this.project = new Project();
       // this.environment = new Environment();
-
       // Show Experience
       // this.loader.hideLoader();
     });
